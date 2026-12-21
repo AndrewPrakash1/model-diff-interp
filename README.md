@@ -1,52 +1,44 @@
-# Base vs instruct: what did post-training change?
+# base vs instruct on Qwen2.5-0.5B
 
-This project diffs **Qwen2.5-0.5B** (base) against **Qwen2.5-0.5B-Instruct**. Same architecture, same vocabulary, same 24 layers. The instruct model started as a copy of the base model and was then post-trained to act as an assistant.
+I wanted to see what instruction tuning actually changes inside a model, not just that the chat model "sounds better".
 
-The question is mechanistic, not just behavioral:
+The pair is [Qwen2.5-0.5B](https://huggingface.co/Qwen/Qwen2.5-0.5B) and [Qwen2.5-0.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct). Same 24-layer architecture, same tokenizer. Instruct started from the base weights and was post-trained.
 
-> Did instruction tuning mostly rewrite late-layer computation and output format, while leaving early representations of content largely intact?
+My guess going in was pretty simple: early layers should stay similar, later layers should move, and the obvious behavioral gap should be answering + stopping.
 
-## Hypothesis
+That guess was only half right. Weights moved almost everywhere. The next-token decision still showed up late when I patched residuals. Notes are in `results/FINDINGS.md`.
 
-1. **Weights:** relative change is larger in later layers than in early layers.
-2. **Activations:** residual streams stay similar in early layers and diverge later, especially at the last token.
-3. **Behavior:** the clearest gap is turn-taking and assistant format. Factual next tokens often already agree.
-4. **Causality:** patching late instruct residuals into the base model should recover more of the instruct next-token distribution than patching early residuals.
+## what I measured
 
-If the plots come out flat across layers, the hypothesis is wrong. That is a useful result too.
+- greedy generations on the same chat prompt
+- next-token agreement and KL
+- relative weight change by layer, split into attention / MLP
+- last-token residual cosine by layer
+- residual patching: run the base model, swap in the instruct residual at layer L, see how much of the KL gap closes
 
-## Why this pair, on this machine
+Both models get the exact same chat-formatted tokens. Otherwise the activation diff is just "different prompt format".
 
-- 0.5B fits in 8 GB RAM if we load **one model at a time**.
-- Both checkpoints are ungated and about 1 GB each.
-- Chat template tokens let us feed **identical token sequences** to both models, so activation diffs are not an artifact of different formatting.
+## running it
 
-## Method
-
-| Experiment | What it measures | Causal? |
-|---|---|---|
-| Greedy generations | Does instruct answer, format, and stop? | No |
-| Next-token overlap | How often the two models already agree | No |
-| Weight delta by layer | Where parameters actually moved | No |
-| Residual cosine by layer | Where internal states diverge | No |
-| Residual patching | Which layers carry the instruct behavior | Yes |
-
-Patching: run the base model, but replace the residual stream at layer \(L\) with the instruct model's residual at the same tokens. Then measure how much of the next-token KL gap closes.
-
-## Run
+This was on a MacBook Air M1 with 8 GB RAM, so the script loads one model at a time.
 
 ```bash
-cd ~/model-diff-interp
+python3.11 -m virtualenv --system-site-packages .venv
 source .venv/bin/activate
+pip install -r requirements.txt
+
+# first time only, downloads the two checkpoints into .hf/
+python -c "from huggingface_hub import snapshot_download; snapshot_download('Qwen/Qwen2.5-0.5B'); snapshot_download('Qwen/Qwen2.5-0.5B-Instruct')"
+
 python run_diff.py
 ```
 
-Results land in `results/`: JSON metrics, plots, and `FINDINGS.md`.
+`run_diff.py` writes json + plots into `results/`. It does not overwrite `FINDINGS.md`.
 
-The first run is already done. Read `results/FINDINGS.md` for the interpretation.
+If the models are already cached somewhere else, set `HF_HOME` before running.
 
-## Files
+## files
 
-- `run_diff.py` — the full experiment
-- `prompts.py` — the prompt set
-- `results/` — outputs after a run
+- `run_diff.py` - the experiment
+- `prompts.py` - the 8 prompts
+- `results/` - first run outputs and notes

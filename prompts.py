@@ -1,8 +1,5 @@
-"""Prompts for the base vs instruct diff.
-
-Each item is a user message. Both models see the same chat-formatted token
-sequence, so activation comparisons are not caused by different templates.
-"""
+# both models see the same chat-formatted tokens.
+# otherwise the residual diff is just different formatting.
 
 PROMPTS = [
     {"id": "identity", "user": "Who are you?"},

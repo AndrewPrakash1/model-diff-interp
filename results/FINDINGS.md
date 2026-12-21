@@ -1,47 +1,65 @@
-# Findings
+# notes from the first run
 
-Device: `mps`  
-Models: `Qwen/Qwen2.5-0.5B` vs `Qwen/Qwen2.5-0.5B-Instruct`  
-Prompts: 8, identical chat-formatted tokens  
-Next-token top-1 agreement: **62.5%**  
-Mean KL(instruct || base): **1.802**
+ran this on mps, 8 prompts, same chat template for both models.
 
-## What the hypothesis got right and wrong
+top-1 next token agreed on 5/8 prompts. mean KL(instruct || base) was 1.80.
 
-The original guess was: instruction tuning mostly rewrites late layers, while early content representations stay intact.
+## generations
 
-**Weights.** Layer-average relative change is almost flat: 0.050 in layers 0-5 vs 0.053 in layers 18-23. MLP weights move more than attention weights at every layer. The largest single change is the tied embedding / unembedding matrix, at 11.2%. Mid-network MLPs peak around layers 10-12.
+base already knows a lot of the answers. on "capital of France" it starts with the wrong sentence (`France is the capital of France`) and then says Paris. instruct just says `The capital of France is Paris.` and stops with `<|im_end|>`.
 
-**Activations.** Last-token residuals are almost identical after the embedding (cosine 0.998) and already down to 0.80 by layer 3. They stay in the 0.74-0.87 band through the rest of the stack, then drop to 0.72 after the final RMSNorm. The split is early-to-middle, not "late only."
+same pattern on math: both get 42, base then loops on junk tokens. instruct writes a sentence and stops.
 
-**Causality.** This is the cleanest result. Patching the instruct residual into the base model closes 20% of the next-token KL gap at layer 0 and 96% at layer 22. Late residuals carry the instruct next-token decision, even though the raw weight deltas are spread across the network.
+the format prompt was the biggest gap. I asked for three colors, one per line. instruct started with `Red`. base started with `Sure`. KL was 6.28 there, vs 0.16 on the gravity prompt where both just start with `Gravity`.
 
-**Readout.** Patching layer 23 recovers only 81.5%. After that patch, the remaining computation is the base model's final norm and unembedding. Those readout weights changed, so an instruct residual is not fully readable by the base head.
+so the behavioral story is mostly format + turn taking. the knowledge is often already there.
 
-## Behavior
+## weights
 
-On these prompts the base model often already knows the answer. The instruct model is better at answering in the requested form and at ending the turn with `<|im_end|>`.
+I expected later layers to move more. they didn't, not really.
 
-| Prompt | Base next token | Instruct next token | KL |
-|---|---|---|---|
-| Who are you? | I | I | 1.66 |
-| Capital of France? | France | The | 1.44 |
-| 17 + 25? | 1 | 1 | 1.66 |
-| Explain gravity | Gravity | Gravity | 0.16 |
-| List three colors | Sure | Red | 6.28 |
-| Say hello and stop | Hello | Hello | 0.79 |
-| Python add function | Sure | Certainly | 1.57 |
-| Tea recipe | Sure | Sure | 0.86 |
+mean relative change:
+- layers 0-5: 0.050
+- layers 18-23: 0.053
 
-The format prompt has the largest distribution gap: instruct starts with the first color, base starts with "Sure".
+MLP weights moved more than attention at every layer. the biggest single tensor was the tied embedding / lm_head, 11.2%. mid MLPs peak around layers 10-12.
 
-## Limits
+plot: `weight_delta_by_layer.png`
 
-Eight prompts, one 0.5B pair, last-token metrics only. Qwen2.5 base is already somewhat assistant-like, so this is a conservative diff. A less chatty base model would likely show a larger behavioral gap.
+## residuals
 
-## Next experiments
+last-token cosine is 0.998 at the embedding, then drops fast. by layer 3 it's already ~0.80. after that it sits around 0.74-0.87 until the final RMSNorm, where it drops to 0.72.
 
-1. Measure which embedding rows moved most, especially chat special tokens.
-2. Patch only the last token, then only earlier tokens, to see where the instruct signal sits.
-3. Trace the stop-token decision: when does `<|im_end|>` become likely?
-4. Repeat on a base/instruct pair whose base model does not already answer questions.
+so the residual streams split early/mid, not only at the end.
+
+plot: `residual_cosine_by_layer.png`
+
+## patching
+
+this is the part I trust more than the weight plot.
+
+I ran the base model and replaced the residual at one layer with the instruct residual from the same tokens. recovery = fraction of the next-token KL gap that closes.
+
+- layer 0: 20%
+- layer 11: 80%
+- layer 22: 96%
+- layer 23: 81%
+
+late residuals carry the instruct next token, even though the raw weight deltas are spread out.
+
+layer 23 being worse than layer 22 is annoying but I think it's real. after patching layer 23, the only thing left is the base model's final norm + unembed. those weights changed, so an instruct residual is not fully readable by the base head.
+
+one bug from the first attempt: I patched using `hidden_states[-1]`. on this transformers version that tensor is *after* the final RMSNorm, but the layer-23 hook sits *before* the norm. recovery at layer 23 collapsed. fixed by caching the actual layer outputs with forward hooks.
+
+plot: `patching_recovery_by_layer.png`
+
+## limits
+
+8 prompts, one 0.5B pair, last token only. Qwen2.5 base is already a bit assistant-like, so this is a conservative diff.
+
+## next
+
+- which embedding rows moved, especially `<|im_start|>` / `<|im_end|>`
+- patch only the last token vs earlier tokens
+- when does `<|im_end|>` become the likely next token
+- try a base model that does not already answer questions

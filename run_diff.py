@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
-"""Diff Qwen2.5-0.5B (base) against Qwen2.5-0.5B-Instruct.
-
-Loads one model at a time so this can run on an 8 GB Mac.
-"""
+# base vs instruct diff for Qwen2.5-0.5B
+# loads one model at a time because this machine only has 8 GB
 
 from __future__ import annotations
 
@@ -97,7 +95,7 @@ def forward_cache(model, inputs: dict[str, torch.Tensor]):
     finally:
         for handle in handles:
             handle.remove()
-    # hidden_states[0] is the embedding; hidden_states[-1] is after the final RMSNorm
+    # hidden_states[-1] is after the final RMSNorm, so patching uses layer hooks instead
     hidden = [h.detach().float().cpu() for h in out.hidden_states]
     logits = out.logits.detach().float().cpu()
     layers = [layer_outs[i] for i in range(len(model.model.layers))]
@@ -109,7 +107,7 @@ def last_token_logprobs(logits: torch.Tensor) -> torch.Tensor:
 
 
 def kl_div(log_p: torch.Tensor, log_q: torch.Tensor) -> float:
-    """KL(P || Q) from log-probs."""
+    # KL(P || Q) from log-probs
     p = log_p.exp()
     return float((p * (log_p - log_q)).sum().clamp_min(0.0))
 
@@ -140,7 +138,7 @@ def layer_index(name: str) -> int | None:
 
 
 def compare_weights() -> dict:
-    """Load both state dicts on CPU and measure relative change."""
+    # both checkpoints on CPU, compare matching tensors
     print("Comparing weights...")
     base = AutoModelForCausalLM.from_pretrained(
         BASE_ID, dtype=torch.float16, local_files_only=True
@@ -235,7 +233,7 @@ def residual_and_logit_diff(base_pack: dict, inst_pack: dict, tokenizer) -> dict
         n_layers = n_states - 1
         cos = []
         for s in range(n_states):
-            # last-token residual: the state that writes the next token
+            # last token, since that is the state that writes the next token
             vb = b["hidden"][s][0, -1]
             vi = i["hidden"][s][0, -1]
             cos.append(float(F.cosine_similarity(vb, vi, dim=0)))
@@ -302,7 +300,7 @@ def patch_layer(model, inputs, layer: int, donor_hidden: torch.Tensor) -> torch.
 
 
 def run_patching(tokenizer, inst_pack: dict, behavioral: dict) -> dict:
-    """Patch instruct residuals into the base model, one layer at a time."""
+    # swap instruct residual into base, one layer at a time
     print("Patching instruct residuals into the base model...")
     model = load_model(BASE_ID)
     n_layers = behavioral["n_layers"]
@@ -323,7 +321,7 @@ def run_patching(tokenizer, inst_pack: dict, behavioral: dict) -> dict:
         prompt_recovery = []
         prompt_top1 = []
         for layer in range(n_layers):
-            # Use the pre-norm layer output. hidden_states[-1] is after final RMSNorm.
+            # pre-norm layer output. hidden_states[-1] is after the final norm
             donor = inst_cache["layers"][layer]
             patched_logits = patch_layer(model, inputs, layer, donor)
             log_p = last_token_logprobs(patched_logits)
@@ -354,7 +352,7 @@ def plot_weights(weights: dict) -> None:
     ax.plot(layers, [r["mlp"] for r in weights["by_layer"]], marker="o", label="MLP")
     ax.set_xlabel("Layer")
     ax.set_ylabel("Mean relative weight change  ||ΔW|| / ||W_base||")
-    ax.set_title("Where instruction tuning moved the weights")
+    ax.set_title("relative weight change, base vs instruct")
     ax.legend()
     ax.grid(True, alpha=0.3)
     fig.tight_layout()
@@ -372,7 +370,7 @@ def plot_residuals(behavioral: dict) -> None:
     ax.set_xticklabels(labels, rotation=0)
     ax.set_xlabel("Residual stream site (embed, layers 0-22, final norm)")
     ax.set_ylabel("Mean cosine similarity, last token")
-    ax.set_title("Base vs instruct residual similarity")
+    ax.set_title("last-token residual cosine")
     ax.set_ylim(0.0, 1.02)
     ax.grid(True, alpha=0.3)
     fig.tight_layout()
@@ -389,7 +387,7 @@ def plot_patching(patch: dict) -> None:
     ax.axhline(0.0, color="black", linewidth=0.8)
     ax.set_xlabel("Patched layer")
     ax.set_ylabel("Mean recovery across prompts")
-    ax.set_title("Causal effect of swapping in instruct residuals")
+    ax.set_title("patching instruct residual into base")
     ax.legend()
     ax.grid(True, alpha=0.3)
     fig.tight_layout()
@@ -409,7 +407,7 @@ def write_findings(weights: dict, behavioral: dict, patch: dict) -> None:
     late_r = float(np.mean(rec[-6:]))
 
     lines = [
-        "# Findings",
+        "# run summary",
         "",
         f"Device: `{DEVICE}`  ",
         f"Prompts: {len(PROMPTS)}  ",
@@ -435,7 +433,7 @@ def write_findings(weights: dict, behavioral: dict, patch: dict) -> None:
             f"- Instruct: {row['instruct_generation']!r}",
             "",
         ]
-    (RESULTS / "FINDINGS.md").write_text("\n".join(lines))
+    (RESULTS / "run_summary.md").write_text("\n".join(lines))
 
 
 def main() -> None:
@@ -461,7 +459,7 @@ def main() -> None:
     (RESULTS / "behavior.json").write_text(json.dumps(serializable, indent=2))
     plot_residuals(behavioral)
 
-    # Keep instruct caches for donors; drop base caches to save RAM.
+    # keep instruct caches for patching, drop base to save RAM
     del base_pack
     free_memory()
 
